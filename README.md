@@ -5,9 +5,9 @@ This project uses Python, FastAPI, PyTorch and Transformers. It runs on CPU only
 
 ## Features
 
-- **NSFW** (nudity / sexual content): [viddexa/nsfw-detection-2-nano](https://huggingface.co/viddexa/nsfw-detection-2-nano), a 4M-parameter EfficientNet classifier with five classes (normal, porn, hentai, sexy, drawing). The NSFW score is the summed probability of the classes in `NSFW_LABELS`.
+- **NSFW** (nudity / sexual content): [viddexa/nsfw-detection-2-mini](https://huggingface.co/viddexa/nsfw-detection-2-mini), a 17M-parameter EfficientNet-B4 classifier with five classes (normal, porn, hentai, sexy, drawing). The NSFW score is the summed probability of the classes in `NSFW_LABELS`.
 - **Gore** (blood, wounds, graphic violence): zero-shot with the image tower of [google/siglip2-base-patch16-224](https://huggingface.co/google/siglip2-base-patch16-224), scored against the prompts in `prepare_models.py`.
-- Both run on every image, on CPU, with channels-last layout and frozen TorchScript graphs for speed. Together they cost about the same as the old Falconsai model alone; nearly all of it is the gore model.
+- Both run on every image, on CPU, with channels-last layout and frozen TorchScript graphs for speed. The NSFW model alone is faster than the old Falconsai model; the gore model costs about as much as Falconsai did, so both together take roughly twice as long.
 
 ### Models
 

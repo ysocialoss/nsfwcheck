@@ -3,7 +3,7 @@
 Run once before starting the API (the Docker build does this). It writes to
 MODEL_DIR (default: ./models):
 
-- nsfw/: viddexa/nsfw-detection-2-nano, a 4M-parameter EfficientNet
+- nsfw/: viddexa/nsfw-detection-2-mini, a 17M-parameter EfficientNet-B4
   classifier (normal, porn, hentai, sexy, drawing).
 - gore/vision/: only the image tower of google/siglip2-base-patch16-224. The
   full checkpoint is 1.5 GB, almost all of it the text tower; the API never
@@ -19,7 +19,7 @@ import shutil
 import sys
 from pathlib import Path
 
-NSFW_REPO = "viddexa/nsfw-detection-2-nano"
+NSFW_REPO = "viddexa/nsfw-detection-2-mini"
 SIGLIP_REPO = "google/siglip2-base-patch16-224"
 
 # Zero-shot classes. An image counts as gore when the softmax mass on the gore

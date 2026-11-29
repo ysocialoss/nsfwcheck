@@ -1,7 +1,7 @@
 """Image moderation models: NSFW (nudity/sexual) and gore.
 
-- NSFW: viddexa/nsfw-detection-2-nano, an EfficientNet classifier (4M
-  params, 224 px) with five classes: normal, porn, hentai, sexy, drawing. The NSFW
+- NSFW: viddexa/nsfw-detection-2-mini, an EfficientNet-B4 classifier (17M
+  params, 380 px) with five classes: normal, porn, hentai, sexy, drawing. The NSFW
   score is the summed probability of the classes in NSFW_LABELS.
 - Gore: zero-shot with the SigLIP2 base image tower against prompt embeddings
   computed once by prepare_models.py.
@@ -62,7 +62,7 @@ def load_image(data: bytes) -> Image.Image:
     """Decode upload bytes into an upright RGB image."""
     with Image.open(io.BytesIO(data)) as image:
         # JPEG can decode at reduced size for free; nothing here needs more
-        # than 224 px.
+        # than 380 px.
         image.draft("RGB", (768, 768))
         image = ImageOps.exif_transpose(image)
         return image.convert("RGB")
