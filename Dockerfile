@@ -12,7 +12,10 @@ RUN pip install --index-url https://download.pytorch.org/whl/cpu torch torchvisi
 # (the SigLIP2 text tower, 1.1 GB, is dropped after computing prompt embeddings).
 FROM base AS models
 COPY prepare_models.py .
-RUN HF_HOME=/tmp/hf python prepare_models.py /app/models && rm -rf /tmp/hf
+# save_pretrained writes model.safetensors as 0600 root; the API runs as a non-root
+# user, so make the models world-readable or loading fails.
+RUN HF_HOME=/tmp/hf python prepare_models.py /app/models && rm -rf /tmp/hf \
+ && chmod -R a+rX /app/models
 
 FROM base
 COPY --from=models /app/models /app/models
