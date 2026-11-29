@@ -1,25 +1,24 @@
-# Use an official Python runtime as a parent image
-FROM python:3.12-slim
+FROM python:3.12-slim AS base
 
-# Set the working directory in the container
 WORKDIR /app
+ENV PIP_NO_CACHE_DIR=1 PYTHONDONTWRITEBYTECODE=1
 
-# Install system dependencies
-RUN apt-get update && apt-get install -y \
-    gcc \
-    build-essential \
-    pkg-config \
-    libhdf5-dev \
-    && rm -rf /var/lib/apt/lists/*
+COPY requirements.txt .
+# CPU-only PyTorch: the default CUDA build adds gigabytes and the API runs on CPU.
+RUN pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision \
+ && pip install -r requirements.txt
 
-# Copy the current directory contents into the container at /app
+# Download the models at build time and keep only what the API loads
+# (the SigLIP2 text tower, 1.1 GB, is dropped after computing prompt embeddings).
+FROM base AS models
+COPY prepare_models.py .
+RUN HF_HOME=/tmp/hf python prepare_models.py /app/models && rm -rf /tmp/hf
+
+FROM base
+COPY --from=models /app/models /app/models
 COPY . /app
+ENV MODEL_DIR=/app/models HF_HUB_OFFLINE=1
 
-# Install any needed packages specified in requirements.txt
-RUN pip install --no-cache-dir -r requirements.txt
-
-# Make port 8000 available to the world outside this container
 EXPOSE 8000
 
-# Command to run the Uvicorn server
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]

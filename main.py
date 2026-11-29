@@ -1,21 +1,21 @@
-"""Module providing an API for NSFW image detection."""
+"""Module providing an API for NSFW and gore image detection."""
 
-import io
 import logging
 from pathlib import Path
 import aiohttp
 from fastapi import FastAPI, File, UploadFile, HTTPException
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse
 from fastapi.middleware.cors import CORSMiddleware
-from transformers import pipeline
-from transformers.pipelines import PipelineException
-from PIL import Image
+from PIL import UnidentifiedImageError
 import torch
 from models import (
     FileImageDetectionResponse,
     UrlImageDetectionResponse,
     ImageUrlsRequest,
 )
+from moderation import Moderator, confidence, load_image
+from prepare_models import is_prepared, model_dir, prepare
 
 
 app = FastAPI()
@@ -37,15 +37,14 @@ logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
 )
 
-# Load the model using the transformers pipeline
-model = pipeline(
-    "image-classification",
-    model="Falconsai/nsfw_image_detection",
-    device=0 if torch.cuda.is_available() else -1,
-)
+# The Docker image ships prepared models; a local checkout downloads them once.
+MODEL_ROOT = model_dir()
+if not is_prepared(MODEL_ROOT):
+    logging.info("Preparing models in %s (first run only)", MODEL_ROOT)
+    prepare(MODEL_ROOT)
+moderator = Moderator(MODEL_ROOT)
 
-logging.info("PyTorch version: %s", torch.__version__)
-logging.info("Model is using: %s", model.device)
+logging.info("PyTorch version: %s, %d threads", torch.__version__, torch.get_num_threads())
 
 
 async def download_image(image_url: str) -> bytes:
@@ -59,6 +58,25 @@ async def download_image(image_url: str) -> bytes:
             return await response.read()
 
 
+def analyze(image_data: bytes) -> dict:
+    """Decode and score an image; runs in a worker thread."""
+    try:
+        image = load_image(image_data)
+    except (UnidentifiedImageError, OSError, ValueError) as e:
+        raise HTTPException(status_code=400, detail="The file is not a readable image.") from e
+    scores = moderator.score(image)
+    return {
+        "is_nsfw": scores.is_nsfw,
+        "confidence_percentage": confidence(scores.nsfw, scores.is_nsfw),
+        "is_gore": scores.is_gore,
+        "gore_confidence_percentage": confidence(scores.gore, scores.is_gore),
+        "scores": {
+            "nsfw": round(scores.nsfw * 100, 1),
+            "gore": round(scores.gore * 100, 1),
+        },
+    }
+
+
 @app.post("/v1/detect", response_model=FileImageDetectionResponse)
 async def classify_image(file: UploadFile = File(None)):
     """Function analyzing image."""
@@ -68,79 +86,21 @@ async def classify_image(file: UploadFile = File(None)):
             detail="An image file must be provided.",
         )
 
-    try:
-        logging.info("Processing %s", file.filename)
-
-        # Read the image file
-        image_data = await file.read()
-        image = Image.open(io.BytesIO(image_data))
-
-        # Use the model to classify the image
-        results = model(image)
-
-        # Find the prediction with the highest confidence using the max() function
-        best_prediction = max(results, key=lambda x: x["score"])
-
-        # Calculate the confidence score, rounded to the nearest tenth and as a percentage
-        confidence_percentage = round(best_prediction["score"] * 100, 1)
-
-        # Prepare the custom response data
-        response_data = {
-            "is_nsfw": best_prediction["label"] == "nsfw",
-            "confidence_percentage": confidence_percentage,
-        }
-
-        # Add file_name to the API response
-        response_data["file_name"] = file.filename
-
-        return FileImageDetectionResponse(**response_data)
-
-    except PipelineException as e:
-        logging.error("Error processing image: %s", str(e))
-        raise HTTPException(
-            status_code=500, detail=f"Error processing image: {str(e)}"
-        ) from e
+    logging.info("Processing %s", file.filename)
+    result = await run_in_threadpool(analyze, await file.read())
+    return FileImageDetectionResponse(**result, file_name=file.filename)
 
 
 @app.post("/v1/detect/urls", response_model=list[UrlImageDetectionResponse])
 async def classify_images(request: ImageUrlsRequest):
     """Function analyzing images from URLs."""
     response_data = []
-
     for image_url in request.urls:
-        try:
-            logging.info("Downloading image from URL: %s", image_url)
-            image_data = await download_image(image_url)
-            image = Image.open(io.BytesIO(image_data))
-
-            # Use the model to classify the image
-            results = model(image)
-
-            # Find the prediction with the highest confidence using the max() function
-            best_prediction = max(results, key=lambda x: x["score"])
-
-            # Calculate the confidence score, rounded to the nearest tenth and as a percentage
-            confidence_percentage = round(best_prediction["score"] * 100, 1)
-
-            # Prepare the custom response data
-            detection_result = {
-                "is_nsfw": best_prediction["label"] == "nsfw",
-                "confidence_percentage": confidence_percentage,
-            }
-
-            # Add url to the API response
-            detection_result["url"] = image_url
-
-            response_data.append(detection_result)
-
-        except PipelineException as e:
-            logging.error("Error processing image from %s: %s", image_url, str(e))
-            raise HTTPException(
-                status_code=500,
-                detail=f"Error processing image from {image_url}: {str(e)}",
-            ) from e
-
-    return JSONResponse(status_code=200, content=response_data)
+        logging.info("Downloading image from URL: %s", image_url)
+        image_data = await download_image(image_url)
+        result = await run_in_threadpool(analyze, image_data)
+        response_data.append(UrlImageDetectionResponse(**result, url=image_url))
+    return response_data
 
 
 if __name__ == "__main__":

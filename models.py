@@ -14,6 +14,19 @@ class ImageUrlsRequest(BaseModel):
     urls: list[str]
 
 
+class CategoryScores(BaseModel):
+    """
+    Raw probability of each category, as a percentage.
+
+    Attributes:
+        nsfw (float): Probability the image is NSFW (nudity or sexual).
+        gore (float): Probability the image shows gore or graphic violence.
+    """
+
+    nsfw: float
+    gore: float
+
+
 class ImageDetectionResponse(BaseModel):
     """
     Base model representing the response body for image detection.
@@ -21,10 +34,16 @@ class ImageDetectionResponse(BaseModel):
     Attributes:
         is_nsfw (bool): Whether the image is classified as NSFW.
         confidence_percentage (float): Confidence level of the NSFW classification.
+        is_gore (bool): Whether the image is classified as gore.
+        gore_confidence_percentage (float): Confidence level of the gore classification.
+        scores (CategoryScores): Raw per-category probabilities.
     """
 
     is_nsfw: bool
     confidence_percentage: float
+    is_gore: bool
+    gore_confidence_percentage: float
+    scores: CategoryScores
 
 
 class FileImageDetectionResponse(ImageDetectionResponse):

@@ -1,23 +1,38 @@
-<p align="center">
-     <img src="https://github.com/steelcityamir/safe-content-ai/assets/54147931/95f56427-dd91-42f7-8d70-d0bed795e14b" alt="logo">
-</p>
+# nsfwcheck
+A fast API for detecting NSFW and gore images.
 
-[![Python CI](https://github.com/steelcityamir/safe-content-ai/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/steelcityamir/safe-content-ai/actions/workflows/ci.yml) [![codecov](https://codecov.io/gh/steelcityamir/safe-content-ai/graph/badge.svg?token=RRZEJFKRG1)](https://codecov.io/gh/steelcityamir/safe-content-ai)
+This project uses Python, FastAPI, PyTorch and Transformers. It runs on CPU only (the Docker image installs the CPU build of PyTorch).
 
+## Features
 
-# Safe Content AI
-A fast accurate API for detecting NSFW images.  Ideal for content moderation on digital platforms.
+- **NSFW** (nudity / sexual content): [viddexa/nsfw-detection-2-nano](https://huggingface.co/viddexa/nsfw-detection-2-nano), a 4M-parameter EfficientNet classifier with five classes (normal, porn, hentai, sexy, drawing). The NSFW score is the summed probability of the classes in `NSFW_LABELS`.
+- **Gore** (blood, wounds, graphic violence): zero-shot with the image tower of [google/siglip2-base-patch16-224](https://huggingface.co/google/siglip2-base-patch16-224), scored against the prompts in `prepare_models.py`.
+- Both run on every image, on CPU, with channels-last layout and frozen TorchScript graphs for speed. Together they cost about the same as the old Falconsai model alone; nearly all of it is the gore model.
 
-This project uses Python, FastAPI framework, Transformers library, and TensorFlow.  
+### Models
 
-TensorFlow will automatically detect and use the GPU if the underlying hardware supports it. 
+`prepare_models.py` downloads both models and writes only what the API needs to `models/` (or `MODEL_DIR`): about 400 MB, since the SigLIP2 text tower is replaced by precomputed prompt embeddings. The API runs it on first start if `models/` is missing; the Docker image runs it at build time, so containers start without downloading anything. Rerun it after changing the gore prompts.
 
-## ⭐ Features
+### Tuning
 
-- Uses the [Falconsai/nsfw-image-detection](https://huggingface.co/Falconsai/nsfw_image_detection) AI model
+| Variable         | Default    | Meaning                                          |
+| ---------------- | ---------- | ------------------------------------------------ |
+| `NSFW_THRESHOLD` | `0.5`      | NSFW probability at which `is_nsfw` becomes true |
+| `NSFW_LABELS` | `porn,hentai` | Classes counted as NSFW; add `sexy` to also flag suggestive images without explicit nudity |
+| `GORE_THRESHOLD` | `0.5`      | Gore probability at which `is_gore` becomes true |
+| `TORCH_THREADS`  | all cores  | CPU threads per inference                        |
+| `MODEL_DIR`      | `./models` | Where prepared models are read from              |
 
+Gore detection is zero-shot and not yet calibrated on real data. Use `evaluate.py` to choose thresholds from your own labeled images:
 
-## 🐳 Quick Start using Docker
+```bash
+# data/safe/*, data/nsfw/*, data/gore/* (any folder may be missing)
+python evaluate.py data --baseline --csv scores.csv
+```
+
+It prints precision, recall and the best-F1 threshold for each detector, and the time per image (`--baseline` also runs the old Falconsai model for comparison).
+
+## Quick Start using Docker
 
 ```bash
 docker run -p 8000:8000 steelcityamir/safe-content-ai:latest
@@ -35,20 +50,20 @@ curl -X POST "http://127.0.0.1:8000/v1/detect" \
 
 ### Prerequisites
 
-Ensure you have Python 3.7+ installed on your system.
+Ensure you have Python 3.10+ installed on your system.
 
 ### Installation
 
 Clone the repository to your local machine:
 
 ```bash
-git clone https://github.com/steelcityamir/safe-content-ai.git
+git clone https://git.ysocial.cc/nsfwcheck
 ```
 
 Navigate to the cloned directory:
 
 ```bash
-cd safe-content-ai
+cd nsfwcheck
 ```
 
 Create a virtual environment
@@ -77,7 +92,7 @@ The API server runs on port 8000.
 
 ### POST /v1/detect
 
-This endpoint allows users to upload an image file, which is then processed to determine if the content is NSFW (Not Safe For Work). The response includes whether the image is considered NSFW and the confidence level of the prediction.
+This endpoint allows users to upload an image file, which is then processed to determine if the content is NSFW (Not Safe For Work). The response says whether the image is considered NSFW and whether it shows gore, with the confidence of each verdict (`confidence_percentage` is for `is_nsfw`) and the raw probability of each category in `scores`.
 
 #### Request
 
@@ -85,7 +100,7 @@ This endpoint allows users to upload an image file, which is then processed to d
 - **Method**: `POST`
 - **Content-Type**: `multipart/form-data`
 - **Body**:
-  - **file** (required): The image file to be classified.
+- **file** (required): The image file to be classified.
 
 #### Response
 
@@ -95,7 +110,10 @@ This endpoint allows users to upload an image file, which is then processed to d
   {
     "file_name": "string",
     "is_nsfw": "boolean",
-    "confidence_percentage": "number"
+    "confidence_percentage": "number",
+    "is_gore": "boolean",
+    "gore_confidence_percentage": "number",
+    "scores": { "nsfw": "number", "gore": "number" }
   }
   ```
 
@@ -108,7 +126,7 @@ curl -X POST "http://127.0.0.1:8000/v1/detect" \
 ```
 ### POST /v1/detect/urls
 
-This endpoint allows users to provide image URLs, which are then processed to determine if the content is NSFW (Not Safe For Work). The response includes whether each image is considered NSFW and the confidence level of the prediction.
+This endpoint allows users to provide image URLs, which are then processed to determine if the content is NSFW (Not Safe For Work). The response has the same fields as `/v1/detect` for each image.
 
 #### Request
 
@@ -137,7 +155,10 @@ This endpoint allows users to provide image URLs, which are then processed to de
     {
       "url": "string",
       "is_nsfw": "boolean",
-      "confidence_percentage": "number"
+      "confidence_percentage": "number",
+      "is_gore": "boolean",
+      "gore_confidence_percentage": "number",
+      "scores": { "nsfw": "number", "gore": "number" }
     }
   ]
   ```
@@ -158,11 +179,6 @@ curl -X POST "http://127.0.0.1:8000/v1/detect/urls" \
          }'
 ```
 
-## 📄 License
+## License
 
 This project is licensed under the MIT License - see the LICENSE file for details.
-
-## Support
-
-For support, please open an issue in the GitHub issue tracker for this project.
-

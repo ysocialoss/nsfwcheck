@@ -25,7 +25,7 @@
 <body>
   <main>
     <h1>Image safety checker</h1>
-    <p>Upload an image to check for NSFW content using your local API.</p>
+    <p>Upload an image to check for NSFW content and gore using your local API.</p>
     <form id="upload-form">
       <label for="image">Choose an image</label>
       <input id="image" name="file" type="file" accept="image/*" required>
@@ -91,10 +91,14 @@
         if (typeof prediction.is_nsfw !== 'boolean' || typeof prediction.confidence_percentage !== 'number') {
           throw new Error('The API returned an unexpected response.');
         }
-        showResult(
-          `${prediction.is_nsfw ? 'NSFW content detected' : 'Classified as normal'}\nConfidence: ${prediction.confidence_percentage.toFixed(1)}%`,
-          prediction.is_nsfw ? 'nsfw' : 'safe'
-        );
+        const flagged = prediction.is_nsfw || prediction.is_gore;
+        const lines = [
+          `NSFW: ${prediction.is_nsfw ? 'detected' : 'not detected'} (confidence ${prediction.confidence_percentage.toFixed(1)}%)`
+        ];
+        if (typeof prediction.is_gore === 'boolean') {
+          lines.push(`Gore: ${prediction.is_gore ? 'detected' : 'not detected'} (confidence ${prediction.gore_confidence_percentage.toFixed(1)}%)`);
+        }
+        showResult(lines.join('\n'), flagged ? 'nsfw' : 'safe');
       } catch (error) {
         showResult(error.name === 'TimeoutError'
           ? 'The check timed out. Please try again.'
