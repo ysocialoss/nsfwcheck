@@ -93,7 +93,9 @@ class OpenAIModerator:  # pylint: disable=too-few-public-methods
                             return await response.json()
                         retryable = response.status == 429 or response.status >= 500
                         body = await response.text()
-                        logging.warning("Moderation API returned %d: %s", response.status, body[:300])
+                        logging.warning(
+                            "Moderation API returned %d: %s", response.status, body[:300]
+                        )
                         if not retryable or attempt == RETRIES:
                             raise UpstreamError(f"HTTP {response.status}")
                         delay = float(response.headers.get("Retry-After", 2 ** attempt))

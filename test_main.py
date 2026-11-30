@@ -66,7 +66,8 @@ def test_flags_and_confidence():
     """Thresholds decide the flags; confidence is for the verdict given."""
     with open(FILE_NAME, "rb") as image:
         data = image.read()
-    with patch("main.moderator.score", new_callable=AsyncMock, return_value=Scores(nsfw=0.975, gore=0.2)):
+    flagged = Scores(nsfw=0.975, gore=0.2)
+    with patch("main.moderator.score", new_callable=AsyncMock, return_value=flagged):
         response = client.post("/v1/detect", files={"file": (FILE_NAME, data, "image/jpeg")})
     assert response.json() == {
         "file_name": FILE_NAME,
@@ -82,7 +83,8 @@ def test_repeated_requests_run_inference():
     """Both endpoints classify identical images on every request."""
     with open(FILE_NAME, "rb") as image:
         data = image.read()
-    with patch("main.moderator.score", new_callable=AsyncMock, return_value=Scores(nsfw=0.0, gore=0.0)) as score:
+    clean = Scores(nsfw=0.0, gore=0.0)
+    with patch("main.moderator.score", new_callable=AsyncMock, return_value=clean) as score:
         for _ in range(2):
             response = client.post("/v1/detect", files={"file": (FILE_NAME, data, "image/jpeg")})
             assert response.status_code == 200
@@ -114,7 +116,8 @@ def test_upstream_failure():
     """An unavailable moderation API is a 503, so callers retry."""
     with open(FILE_NAME, "rb") as image:
         data = image.read()
-    with patch("main.moderator._request", new_callable=AsyncMock, side_effect=UpstreamError("down")):
+    down = UpstreamError("down")
+    with patch("main.moderator._request", new_callable=AsyncMock, side_effect=down):
         response = client.post("/v1/detect", files={"file": (FILE_NAME, data, "image/jpeg")})
     assert response.status_code == 503
 
