@@ -2,7 +2,6 @@
 .github
 .venv*
 venv
-models
 __pycache__
 *.pyc
 .coverage

@@ -1,42 +1,31 @@
 # nsfwcheck
 A fast API for detecting NSFW and gore images.
 
-This project uses Python, FastAPI, PyTorch and Transformers. It runs on CPU only (the Docker image installs the CPU build of PyTorch).
+This project uses Python and FastAPI. It is a thin worker in front of OpenAI's
+[`omni-moderation-2024-09-26`](https://platform.openai.com/docs/guides/moderation) model.
 
 ## Features
 
-- **NSFW** (nudity / sexual content): [Freepik/nsfw_image_detector](https://huggingface.co/Freepik/nsfw_image_detector), an EVA02-base classifier (448 px) with four ordered levels (neutral, low, medium, high). The NSFW score is the probability of `NSFW_LEVEL` or worse.
-- **Gore** (blood, wounds, graphic violence): zero-shot with the image tower of [google/siglip2-base-patch16-224](https://huggingface.co/google/siglip2-base-patch16-224), scored against the prompts in `prepare_models.py`.
-- Both run on every image, on CPU, with channels-last layout and frozen TorchScript graphs for speed.
+- **NSFW** (nudity / sexual content): the larger of the `sexual` and `sexual/minors` category scores.
+- **Gore** (graphic violence): the `violence/graphic` category score.
+- Images are decoded with Pillow (JPEG, PNG, WebP, AVIF, ...), downscaled to 1024 px and sent as a JPEG data URL.
+- 429 and 5xx responses from OpenAI are retried (up to twice, within `OPENAI_MODERATION_DEADLINE`); if no verdict can be obtained the endpoints return 503.
 
-### Models
+### Configuration
 
-`prepare_models.py` downloads both models and writes only what the API needs to `models/` (or `MODEL_DIR`): about 600 MB, since the SigLIP2 text tower is replaced by precomputed prompt embeddings. The API runs it on first start if `models/` is missing; the Docker image runs it at build time, so containers start without downloading anything. Rerun it after changing the gore prompts.
-
-### Tuning
-
-| Variable         | Default    | Meaning                                          |
-| ---------------- | ---------- | ------------------------------------------------ |
-| `NSFW_THRESHOLD` | `0.5`      | NSFW probability at which `is_nsfw` becomes true |
-| `NSFW_LEVEL`     | `medium`   | Lowest level counted as NSFW: `low` (strictest, flags mildly suggestive images), `medium`, or `high` (explicit only) |
-| `GORE_THRESHOLD` | `0.5`      | Gore probability at which `is_gore` becomes true |
-| `TORCH_THREADS`  | all cores  | CPU threads per inference                        |
-| `MODEL_DIR`      | `./models` | Where prepared models are read from              |
-
-Gore detection is zero-shot and not yet calibrated on real data. Use `evaluate.py` to choose thresholds from your own labeled images:
-
-```bash
-# data/safe/*, data/nsfw/*, data/gore/* (any folder may be missing)
-python evaluate.py data --baseline --csv scores.csv
-```
-
-It prints precision, recall and the best-F1 threshold for each detector, and the time per image (`--baseline` also runs the old Falconsai model for comparison).
+| Variable                  | Default                          | Meaning                                          |
+| ------------------------- | -------------------------------- | ------------------------------------------------ |
+| `OPENAI_API_KEY`          | (required)                       | OpenAI API key; the service refuses to start without it |
+| `OPENAI_MODERATION_MODEL` | `omni-moderation-2024-09-26`     | Moderation model                                 |
+| `NSFW_THRESHOLD`          | `0.5`                            | NSFW score at which `is_nsfw` becomes true       |
+| `GORE_THRESHOLD`          | `0.5`                            | Gore score at which `is_gore` becomes true       |
+| `OPENAI_MODERATION_DEADLINE` | `12`                       | Seconds to get a verdict (retries included) before returning 503; keep it below the API's 15 s wait |
 
 ## Quick Start using Docker
 
 ```bash
 docker build -t nsfwcheck .
-docker run -p 8000:8000 nsfwcheck
+docker run -p 8000:8000 -e OPENAI_API_KEY=sk-... nsfwcheck
 ```
 
 Test using curl

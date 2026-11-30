@@ -1,6 +1,7 @@
-"""Module providing an API for NSFW and gore image detection."""
+"""Module providing an API for NSFW and gore image detection (OpenAI omni-moderation)."""
 
 import logging
+import os
 from pathlib import Path
 import aiohttp
 from fastapi import FastAPI, File, UploadFile, HTTPException
@@ -8,14 +9,12 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from PIL import UnidentifiedImageError
-import torch
 from models import (
     FileImageDetectionResponse,
     UrlImageDetectionResponse,
     ImageUrlsRequest,
 )
-from moderation import Moderator, confidence, load_image
-from prepare_models import is_prepared, model_dir, prepare
+from moderation import OpenAIModerator, UpstreamError, confidence, load_image
 
 
 app = FastAPI()
@@ -37,14 +36,7 @@ logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
 )
 
-# The Docker image ships prepared models; a local checkout downloads them once.
-MODEL_ROOT = model_dir()
-if not is_prepared(MODEL_ROOT):
-    logging.info("Preparing models in %s (first run only)", MODEL_ROOT)
-    prepare(MODEL_ROOT)
-moderator = Moderator(MODEL_ROOT)
-
-logging.info("PyTorch version: %s, %d threads", torch.__version__, torch.get_num_threads())
+moderator = OpenAIModerator(os.environ.get("OPENAI_API_KEY", ""))
 
 
 async def download_image(image_url: str) -> bytes:
@@ -58,13 +50,17 @@ async def download_image(image_url: str) -> bytes:
             return await response.read()
 
 
-def analyze(image_data: bytes) -> dict:
-    """Decode and score an image; runs in a worker thread."""
+async def analyze(image_data: bytes) -> dict:
+    """Decode an image in a worker thread and score it with the moderation API."""
     try:
-        image = load_image(image_data)
+        image = await run_in_threadpool(load_image, image_data)
     except (UnidentifiedImageError, OSError, ValueError) as e:
         raise HTTPException(status_code=400, detail="The file is not a readable image.") from e
-    scores = moderator.score(image)
+    try:
+        scores = await moderator.score(image)
+    except UpstreamError as e:
+        logging.warning("Moderation failed: %s", e)
+        raise HTTPException(status_code=503, detail="Moderation is unavailable.") from e
     return {
         "is_nsfw": scores.is_nsfw,
         "confidence_percentage": confidence(scores.nsfw, scores.is_nsfw),
@@ -87,7 +83,7 @@ async def classify_image(file: UploadFile = File(None)):
         )
 
     logging.info("Processing %s", file.filename)
-    result = await run_in_threadpool(analyze, await file.read())
+    result = await analyze(await file.read())
     return FileImageDetectionResponse(**result, file_name=file.filename)
 
 
@@ -98,7 +94,7 @@ async def classify_images(request: ImageUrlsRequest):
     for image_url in request.urls:
         logging.info("Downloading image from URL: %s", image_url)
         image_data = await download_image(image_url)
-        result = await run_in_threadpool(analyze, image_data)
+        result = await analyze(image_data)
         response_data.append(UrlImageDetectionResponse(**result, url=image_url))
     return response_data
 
