@@ -1,8 +1,8 @@
 """Image moderation models: NSFW (nudity/sexual) and gore.
 
-- NSFW: viddexa/nsfw-detection-2-mini, an EfficientNet-B4 classifier (17M
-  params, 380 px) with five classes: normal, porn, hentai, sexy, drawing. The NSFW
-  score is the summed probability of the classes in NSFW_LABELS.
+- NSFW: Freepik/nsfw_image_detector, an EVA02-base classifier (448 px) with
+  four ordered levels: neutral, low, medium, high. The NSFW score is the
+  probability of NSFW_LEVEL or worse, as in the model's own package.
 - Gore: zero-shot with the SigLIP2 base image tower against prompt embeddings
   computed once by prepare_models.py.
 
@@ -20,19 +20,18 @@ from pathlib import Path
 import numpy as np
 import torch
 from PIL import Image, ImageOps
-from transformers import (
-    AutoImageProcessor,
-    AutoModelForImageClassification,
-    SiglipVisionModel,
-)
+from transformers import AutoModelForImageClassification, SiglipVisionModel
 
 NSFW_THRESHOLD = float(os.environ.get("NSFW_THRESHOLD", "0.5"))
 GORE_THRESHOLD = float(os.environ.get("GORE_THRESHOLD", "0.5"))
-# "sexy" (suggestive, no explicit nudity) is left out by default; add it to
-# also flag lingerie, swimwear and similar.
-NSFW_LABELS = tuple(
-    label.strip() for label in os.environ.get("NSFW_LABELS", "porn,hentai").split(",")
-)
+# Lowest level counted as NSFW: "low" is the strictest (also flags mildly
+# suggestive images), "high" the most lenient (only explicit content).
+NSFW_LEVELS = ("neutral", "low", "medium", "high")
+NSFW_LEVEL = os.environ.get("NSFW_LEVEL", "medium").strip().lower()
+# Preprocessing of eva02_base_patch14_448 (timm): squash-resize, CLIP mean/std.
+NSFW_SIZE = 448
+NSFW_MEAN = np.array([0.48145466, 0.4578275, 0.40821073], dtype=np.float32)
+NSFW_STD = np.array([0.26862954, 0.26130258, 0.27577711], dtype=np.float32)
 
 
 @dataclass(frozen=True)
@@ -62,7 +61,7 @@ def load_image(data: bytes) -> Image.Image:
     """Decode upload bytes into an upright RGB image."""
     with Image.open(io.BytesIO(data)) as image:
         # JPEG can decode at reduced size for free; nothing here needs more
-        # than 380 px.
+        # than 448 px.
         image.draft("RGB", (768, 768))
         image = ImageOps.exif_transpose(image)
         return image.convert("RGB")
@@ -100,6 +99,16 @@ def _optimize(model: torch.nn.Module, field: str, shape: tuple[int, ...]) -> tor
         return wrapped
 
 
+def _pixels(image: Image.Image, size: tuple[int, int], resample: Image.Resampling,
+            mean: np.ndarray, std: np.ndarray) -> torch.Tensor:
+    """Resize to size (no crop), normalize, and return a 1xCxHxW channels-last batch."""
+    array = np.asarray(image.resize(size, resample), dtype=np.float32)
+    array = (array / 255.0 - mean) / std
+    return torch.from_numpy(array.transpose(2, 0, 1)).unsqueeze(0).contiguous(
+        memory_format=torch.channels_last
+    )
+
+
 class Moderator:  # pylint: disable=too-many-instance-attributes,too-few-public-methods
     """Loads both models once and scores images. Safe to call from threads."""
 
@@ -108,19 +117,16 @@ class Moderator:  # pylint: disable=too-many-instance-attributes,too-few-public-
         if threads:
             torch.set_num_threads(int(threads))
 
-        self.nsfw_model = AutoModelForImageClassification.from_pretrained(root / "nsfw").eval()
-        # The PIL processor is the one the model card uses.
-        self.nsfw_processor = AutoImageProcessor.from_pretrained(root / "nsfw", backend="pil")
-        id2label = self.nsfw_model.config.id2label
-        unknown = set(NSFW_LABELS) - set(id2label.values())
-        if unknown:
-            raise ValueError(f"NSFW_LABELS has unknown labels {sorted(unknown)}; "
-                             f"the model has {sorted(id2label.values())}")
-        self.nsfw_indices = [i for i, label in id2label.items() if label in NSFW_LABELS]
-        size = self.nsfw_processor.size
-        self.nsfw_model = _optimize(
-            self.nsfw_model, "logits", (1, 3, size["height"], size["width"])
+        if NSFW_LEVEL not in NSFW_LEVELS[1:]:
+            raise ValueError(f"NSFW_LEVEL must be one of {NSFW_LEVELS[1:]}, got {NSFW_LEVEL!r}")
+        model = AutoModelForImageClassification.from_pretrained(
+            root / "nsfw", dtype=torch.float32
         )
+        labels = list(model.config.label_names)
+        if labels != list(NSFW_LEVELS):
+            raise ValueError(f"Unexpected NSFW model labels {labels}")
+        self.nsfw_indices = list(range(labels.index(NSFW_LEVEL), len(labels)))
+        self.nsfw_model = _optimize(model, "logits", (1, 3, NSFW_SIZE, NSFW_SIZE))
 
         preprocess = json.loads((root / "gore" / "preprocessor_config.json").read_text("utf-8"))
         self.gore_size = (preprocess["size"]["width"], preprocess["size"]["height"])
@@ -140,17 +146,13 @@ class Moderator:  # pylint: disable=too-many-instance-attributes,too-few-public-
         self._lock = threading.Lock()
 
     def _gore_pixels(self, image: Image.Image) -> torch.Tensor:
-        array = np.asarray(image.resize(self.gore_size, self.gore_resample), dtype=np.float32)
-        array = (array / 255.0 - self.gore_mean) / self.gore_std
-        return torch.from_numpy(array.transpose(2, 0, 1)).unsqueeze(0).contiguous(
-            memory_format=torch.channels_last
-        )
+        return _pixels(image, self.gore_size, self.gore_resample, self.gore_mean, self.gore_std)
 
     @torch.inference_mode()
     def score(self, image: Image.Image) -> Scores:
         """Score one RGB image."""
-        nsfw_input = self.nsfw_processor(images=image, return_tensors="pt")["pixel_values"]
-        nsfw_input = nsfw_input.contiguous(memory_format=torch.channels_last)
+        nsfw_input = _pixels(image, (NSFW_SIZE, NSFW_SIZE), Image.Resampling.BICUBIC,
+                             NSFW_MEAN, NSFW_STD)
         gore_input = self._gore_pixels(image)
         with self._lock:
             nsfw_logits = self.nsfw_model(nsfw_input)

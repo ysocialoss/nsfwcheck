@@ -3,8 +3,8 @@
 Run once before starting the API (the Docker build does this). It writes to
 MODEL_DIR (default: ./models):
 
-- nsfw/: viddexa/nsfw-detection-2-mini, a 17M-parameter EfficientNet-B4
-  classifier (normal, porn, hentai, sexy, drawing).
+- nsfw/: Freepik/nsfw_image_detector, an EVA02-base classifier (448 px) with
+  four ordered levels: neutral, low, medium, high.
 - gore/vision/: only the image tower of google/siglip2-base-patch16-224. The
   full checkpoint is 1.5 GB, almost all of it the text tower; the API never
   runs that, because the prompt embeddings are computed here once.
@@ -19,7 +19,7 @@ import shutil
 import sys
 from pathlib import Path
 
-NSFW_REPO = "viddexa/nsfw-detection-2-mini"
+NSFW_REPO = "Freepik/nsfw_image_detector"
 SIGLIP_REPO = "google/siglip2-base-patch16-224"
 
 # Zero-shot classes. An image counts as gore when the softmax mass on the gore
@@ -63,7 +63,6 @@ def is_prepared(root: Path) -> bool:
         for name in (
             "nsfw/config.json",
             "nsfw/model.safetensors",
-            "nsfw/preprocessor_config.json",
             "gore/vision/config.json",
             "gore/vision/model.safetensors",
             "gore/preprocessor_config.json",
@@ -76,7 +75,7 @@ def prepare_nsfw(target: Path) -> None:
     """Copy the NSFW classifier as-is; it is small."""
     from huggingface_hub import snapshot_download  # pylint: disable=import-outside-toplevel
 
-    files = ["config.json", "model.safetensors", "preprocessor_config.json"]
+    files = ["config.json", "model.safetensors"]
     source = snapshot_download(NSFW_REPO, allow_patterns=files)
     if target.exists():
         shutil.rmtree(target)  # drop files of a previous NSFW model

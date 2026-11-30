@@ -114,7 +114,7 @@ def main() -> None:  # pylint: disable=too-many-locals
             row["baseline_nsfw"] = next(r["score"] for r in result if r["label"] == "nsfw")
 
     labels = [row["label"] for row in rows]
-    report("NSFW (viddexa)", [r["nsfw"] for r in rows],
+    report("NSFW (Freepik)", [r["nsfw"] for r in rows],
            [x == "nsfw" for x in labels], NSFW_THRESHOLD)
     if args.baseline:
         report("NSFW (Falconsai, old)", [r["baseline_nsfw"] for r in rows],

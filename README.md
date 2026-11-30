@@ -5,20 +5,20 @@ This project uses Python, FastAPI, PyTorch and Transformers. It runs on CPU only
 
 ## Features
 
-- **NSFW** (nudity / sexual content): [viddexa/nsfw-detection-2-mini](https://huggingface.co/viddexa/nsfw-detection-2-mini), a 17M-parameter EfficientNet-B4 classifier with five classes (normal, porn, hentai, sexy, drawing). The NSFW score is the summed probability of the classes in `NSFW_LABELS`.
+- **NSFW** (nudity / sexual content): [Freepik/nsfw_image_detector](https://huggingface.co/Freepik/nsfw_image_detector), an EVA02-base classifier (448 px) with four ordered levels (neutral, low, medium, high). The NSFW score is the probability of `NSFW_LEVEL` or worse.
 - **Gore** (blood, wounds, graphic violence): zero-shot with the image tower of [google/siglip2-base-patch16-224](https://huggingface.co/google/siglip2-base-patch16-224), scored against the prompts in `prepare_models.py`.
-- Both run on every image, on CPU, with channels-last layout and frozen TorchScript graphs for speed. The NSFW model alone is faster than the old Falconsai model; the gore model costs about as much as Falconsai did, so both together take roughly twice as long.
+- Both run on every image, on CPU, with channels-last layout and frozen TorchScript graphs for speed.
 
 ### Models
 
-`prepare_models.py` downloads both models and writes only what the API needs to `models/` (or `MODEL_DIR`): about 400 MB, since the SigLIP2 text tower is replaced by precomputed prompt embeddings. The API runs it on first start if `models/` is missing; the Docker image runs it at build time, so containers start without downloading anything. Rerun it after changing the gore prompts.
+`prepare_models.py` downloads both models and writes only what the API needs to `models/` (or `MODEL_DIR`): about 600 MB, since the SigLIP2 text tower is replaced by precomputed prompt embeddings. The API runs it on first start if `models/` is missing; the Docker image runs it at build time, so containers start without downloading anything. Rerun it after changing the gore prompts.
 
 ### Tuning
 
 | Variable         | Default    | Meaning                                          |
 | ---------------- | ---------- | ------------------------------------------------ |
 | `NSFW_THRESHOLD` | `0.5`      | NSFW probability at which `is_nsfw` becomes true |
-| `NSFW_LABELS` | `porn,hentai` | Classes counted as NSFW; add `sexy` to also flag suggestive images without explicit nudity |
+| `NSFW_LEVEL`     | `medium`   | Lowest level counted as NSFW: `low` (strictest, flags mildly suggestive images), `medium`, or `high` (explicit only) |
 | `GORE_THRESHOLD` | `0.5`      | Gore probability at which `is_gore` becomes true |
 | `TORCH_THREADS`  | all cores  | CPU threads per inference                        |
 | `MODEL_DIR`      | `./models` | Where prepared models are read from              |
@@ -35,7 +35,8 @@ It prints precision, recall and the best-F1 threshold for each detector, and the
 ## Quick Start using Docker
 
 ```bash
-docker run -p 8000:8000 steelcityamir/safe-content-ai:latest
+docker build -t nsfwcheck .
+docker run -p 8000:8000 nsfwcheck
 ```
 
 Test using curl
