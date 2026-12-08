@@ -1,174 +1,104 @@
 # nsfwcheck
-A fast API for detecting NSFW and gore images.
 
-This project uses Python and FastAPI. It is a thin worker in front of OpenAI's
-[`omni-moderation-2024-09-26`](https://platform.openai.com/docs/guides/moderation) model.
+> *A small, fast API that tells you whether an image is NSFW or shows gore.*
 
-## Features
+nsfwcheck is a Python and FastAPI service in front of OpenAI's [`omni-moderation-2024-09-26`](https://platform.openai.com/docs/guides/moderation) model. ysocial uses it to screen uploaded images before they are posted, but it works on its own for any project.
 
-- **NSFW** (nudity / sexual content): the larger of the `sexual` and `sexual/minors` category scores.
-- **Gore** (graphic violence): the `violence/graphic` category score.
-- Images are decoded with Pillow (JPEG, PNG, WebP, AVIF, ...), downscaled to 1024 px and sent as a JPEG data URL.
-- 429 and 5xx responses from OpenAI are retried (up to twice, within `OPENAI_MODERATION_DEADLINE`); if no verdict can be obtained the endpoints return 503.
+
+## Highlights
+
+- Two endpoints: upload a file, or send a list of URLs
+- Separate verdicts for NSFW (nudity and sexual content) and gore (graphic violence), with scores
+- Reads JPEG, PNG, WebP, AVIF and more, and downscales to 1024 px before sending
+- Retries rate limits and server errors within a fixed deadline, then answers 503 instead of hanging
+- Thresholds and model are set with environment variables
+
+
+## Overview
+
+- **NSFW** is the larger of the `sexual` and `sexual/minors` category scores.
+- **Gore** is the `violence/graphic` category score.
+- Images are decoded with Pillow, downscaled to 1024 px and sent as a JPEG data URL.
+- 429 and 5xx responses from OpenAI are retried up to twice within `OPENAI_MODERATION_DEADLINE`. If no verdict can be obtained, the endpoints return 503.
 
 ### Configuration
 
-| Variable                  | Default                          | Meaning                                          |
-| ------------------------- | -------------------------------- | ------------------------------------------------ |
-| `OPENAI_API_KEY`          | (required)                       | OpenAI API key; the service refuses to start without it |
-| `OPENAI_MODERATION_MODEL` | `omni-moderation-2024-09-26`     | Moderation model                                 |
-| `NSFW_THRESHOLD`          | `0.5`                            | NSFW score at which `is_nsfw` becomes true       |
-| `GORE_THRESHOLD`          | `0.5`                            | Gore score at which `is_gore` becomes true       |
-| `OPENAI_MODERATION_DEADLINE` | `12`                       | Seconds to get a verdict (retries included) before returning 503; keep it below the API's 15 s wait |
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `OPENAI_API_KEY` | (required) | OpenAI API key. The service refuses to start without it |
+| `OPENAI_MODERATION_MODEL` | `omni-moderation-2024-09-26` | Moderation model |
+| `NSFW_THRESHOLD` | `0.5` | NSFW score at which `is_nsfw` becomes true |
+| `GORE_THRESHOLD` | `0.5` | Gore score at which `is_gore` becomes true |
+| `OPENAI_MODERATION_DEADLINE` | `12` | Seconds to get a verdict, retries included, before returning 503. Keep it below the ysocial API's 15 second wait |
 
-## Quick Start using Docker
 
-```bash
+## Usage
+
+```sh
 docker build -t nsfwcheck .
 docker run -p 8000:8000 -e OPENAI_API_KEY=sk-... nsfwcheck
 ```
 
-Test using curl
-
-```bash
-curl -X POST "http://127.0.0.1:8000/v1/detect" \
-     -H "Content-Type: multipart/form-data" \
-     -F "file=@/path/to/your/image.jpeg"
+```sh
+curl -X POST "http://127.0.0.1:8000/v1/detect" -F "file=@/path/to/image.jpeg"
 ```
 
-## Getting Started
-
-### Prerequisites
-
-Ensure you have Python 3.10+ installed on your system.
-
-### Installation
-
-Clone the repository to your local machine:
-
-```bash
-git clone https://git.ysocial.cc/nsfwcheck
+```json
+{
+  "file_name": "image.jpeg",
+  "is_nsfw": false,
+  "confidence_percentage": 98.7,
+  "is_gore": false,
+  "gore_confidence_percentage": 99.4,
+  "scores": { "nsfw": 1.3, "gore": 0.6 }
+}
 ```
 
-Navigate to the cloned directory:
-
-```bash
-cd nsfwcheck
-```
-
-Create a virtual environment
-```bash
-python -m venv venv
-source venv/bin/activate
-```
-
-Install the required libraries using pip:
-
-```bash
-pip install -r requirements.txt
-```
-
-
-### Running the API
-
-Start the API server from your command line:
-
-```bash
-uvicorn main:app --reload
-```
-The API server runs on port 8000.
-
-## API usage
+`confidence_percentage` is the confidence of `is_nsfw`, and `gore_confidence_percentage` the confidence of `is_gore`. `scores` holds the raw probability of each category, as a percentage.
 
 ### POST /v1/detect
 
-This endpoint allows users to upload an image file, which is then processed to determine if the content is NSFW (Not Safe For Work). The response says whether the image is considered NSFW and whether it shows gore, with the confidence of each verdict (`confidence_percentage` is for `is_nsfw`) and the raw probability of each category in `scores`.
+Takes a `multipart/form-data` upload in the `file` field and returns one result as above.
 
-#### Request
-
-- **URL**: `/v1/detect`
-- **Method**: `POST`
-- **Content-Type**: `multipart/form-data`
-- **Body**:
-- **file** (required): The image file to be classified.
-
-#### Response
-
-- **Content-Type**: `application/json`
-- **Body**:
-  ```json
-  {
-    "file_name": "string",
-    "is_nsfw": "boolean",
-    "confidence_percentage": "number",
-    "is_gore": "boolean",
-    "gore_confidence_percentage": "number",
-    "scores": { "nsfw": "number", "gore": "number" }
-  }
-  ```
-
-#### Curl
-
-```bash
-curl -X POST "http://127.0.0.1:8000/v1/detect" \
-     -H "Content-Type: multipart/form-data" \
-     -F "file=@/path/to/your/image.jpeg"
-```
 ### POST /v1/detect/urls
 
-This endpoint allows users to provide image URLs, which are then processed to determine if the content is NSFW (Not Safe For Work). The response has the same fields as `/v1/detect` for each image.
+Takes a JSON body with a list of image URLs and returns a list with the same fields, plus `url` in place of `file_name`.
 
-#### Request
-
-- **URL**: `/v1/detect/urls`
-- **Method**: `POST`
-- **Content-Type**: `application/json`
-- **Body**:
-   ```json
-  {
-    "urls": [
-      "https://example.com/image1.jpg",
-      "https://example.com/image2.jpg",
-      "https://example.com/image3.jpg",
-      "https://example.com/image4.jpg",
-      "https://example.com/image5.jpg"
-    ]
-  }
-  ```
-
-#### Response
-
-- **Content-Type**: `application/json`
-- **Body**:
-  ```json
-  [
-    {
-      "url": "string",
-      "is_nsfw": "boolean",
-      "confidence_percentage": "number",
-      "is_gore": "boolean",
-      "gore_confidence_percentage": "number",
-      "scores": { "nsfw": "number", "gore": "number" }
-    }
-  ]
-  ```
-
-#### Curl
-
-```bash
+```sh
 curl -X POST "http://127.0.0.1:8000/v1/detect/urls" \
      -H "Content-Type: application/json" \
-     -d '{
-           "urls": [
-             "https://example.com/image1.jpg",
-             "https://example.com/image2.jpg",
-             "https://example.com/image3.jpg",
-             "https://example.com/image4.jpg",
-             "https://example.com/image5.jpg"
-           ]
-         }'
+     -d '{"urls": ["https://example.com/image1.jpg", "https://example.com/image2.jpg"]}'
 ```
+
+
+## Installation
+
+Requires Python 3.10 or later.
+
+```sh
+git clone https://git.ysocial.cc/nsfwcheck
+cd nsfwcheck
+python -m venv venv
+source venv/bin/activate
+pip install -r requirements.txt
+OPENAI_API_KEY=sk-... uvicorn main:app --reload
+```
+
+The API runs on port 8000.
+
+Run the tests:
+
+```sh
+pip install -r test-requirements.txt
+pytest
+```
+
+
+## Contributing
+
+Open an issue or a pull request. See [SECURITY.md](./SECURITY.md) for reporting vulnerabilities.
+
 
 ## License
 
-This project is licensed under the MIT License - see the LICENSE file for details.
+MIT. See [LICENSE](./LICENSE).
